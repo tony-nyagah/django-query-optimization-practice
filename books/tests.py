@@ -10,6 +10,7 @@ Each test:
 
 from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from users.models import User
@@ -202,3 +203,77 @@ class BookExistsOptimizationTests(TestCase):
             )
         )
         self.assertLess(optimized, unoptimized)
+
+
+class BookQueryScalingTests(TestCase):
+    """The optimized query count must not grow as the number of rows grows.
+
+    The existing tests use 5 rows, which proves "fewer" but not "constant".
+    These seed more rows, then shrink the table and re-measure: the
+    optimized count should stay identical while the unoptimized one drops.
+    """
+
+    NUM_BOOKS = 40
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.optimized_url = reverse("optimized-books-list")
+        cls.unoptimized_url = reverse("unoptimized-books-list")
+
+        cls.user = User.objects.create_user(
+            email="scale@example.com",
+            password="testpass123",
+            first_name="Scale",
+            last_name="Tester",
+        )
+
+        publisher = Publisher.objects.create(name="Scale Press")
+        author = Author.objects.create(
+            first_name="Scale", last_name="Author", nationality="Kenyan"
+        )
+        genre = Genre.objects.create(name="Scale Fiction", slug="scale-fiction")
+
+        for i in range(cls.NUM_BOOKS):
+            book = Book.objects.create(
+                title=f"Scale Book {i}",
+                isbn=f"SCALE{i:08d}",
+                publisher=publisher,
+                page_count=100 + i,
+            )
+            BookAuthor.objects.create(book=book, author=author)
+            book.genres.add(genre)
+
+    def setUp(self):
+        self.client.force_login(self.user)
+
+    def _count(self, url):
+        with CaptureQueriesContext(connection) as ctx:
+            self.client.get(url)
+        return len(ctx)
+
+    def _shrink_dataset(self, keep=5):
+        keep_pks = list(Book.objects.values_list("pk", flat=True)[:keep])
+        Book.objects.exclude(pk__in=keep_pks).delete()
+
+    def test_optimized_count_is_independent_of_row_count(self):
+        large = self._count(self.optimized_url)
+        self._shrink_dataset()
+        small = self._count(self.optimized_url)
+
+        self.assertEqual(
+            large,
+            small,
+            f"Optimized books fired {large} queries for {self.NUM_BOOKS} rows "
+            f"and {small} queries for 5 rows — it should be constant.",
+        )
+
+    def test_unoptimized_count_grows_with_row_count(self):
+        large = self._count(self.unoptimized_url)
+        self._shrink_dataset()
+        small = self._count(self.unoptimized_url)
+
+        self.assertGreater(
+            large,
+            small,
+            "Unoptimized books should fire more queries as rows increase.",
+        )

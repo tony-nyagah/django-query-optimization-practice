@@ -7,6 +7,7 @@ fewer queries than the unoptimized one.
 
 from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from datetime import timedelta
@@ -173,3 +174,41 @@ class BorrowRecordQueryOptimizationTests(LibraryTestDataMixin, TestCase):
             lambda: self.client.get(reverse("optimized-borrow-records-list"))
         )
         self.assertLessEqual(total, 3)  # 1 query + auth overhead
+
+
+class QueryScalingTests(LibraryTestDataMixin, TestCase):
+    """The optimized count must be constant; the unoptimized one must grow."""
+
+    def _count(self, url):
+        with CaptureQueriesContext(connection) as ctx:
+            self.client.get(url)
+        return len(ctx)
+
+    def _shrink_dataset(self, keep=2):
+        keep_pks = list(Review.objects.values_list("pk", flat=True)[:keep])
+        Review.objects.exclude(pk__in=keep_pks).delete()
+
+    def test_optimized_review_count_is_independent_of_row_count(self):
+        url = reverse("optimized-reviews-list")
+        large = self._count(url)
+        self._shrink_dataset()
+        small = self._count(url)
+
+        self.assertEqual(
+            large,
+            small,
+            f"Optimized reviews fired {large} queries for 10 rows and "
+            f"{small} for 2 rows — it should be constant.",
+        )
+
+    def test_unoptimized_review_count_grows_with_row_count(self):
+        url = reverse("unoptimized-reviews-list")
+        large = self._count(url)
+        self._shrink_dataset()
+        small = self._count(url)
+
+        self.assertGreater(
+            large,
+            small,
+            "Unoptimized reviews should fire more queries as rows increase.",
+        )
