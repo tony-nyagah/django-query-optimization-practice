@@ -43,4 +43,4 @@ The REST API is at `/api/` with optimized and unoptimized variants for each reso
 
 ## Deployment
 
-Docker image builds via GitHub Actions (`ghcr.io/tony-nyagah/django-query-optimization-practice`). Deployed through the [infra](https://github.com/tony-nyagah/infra) repo alongside other projects.
+Docker image builds via GitHub Actions (`ghcr.io/tony-nyagah/django-query-optimization-practice`).
